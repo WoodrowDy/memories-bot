@@ -20,7 +20,11 @@ package wikiwrite
 
 import (
 	"context"
+	"crypto/sha1"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -39,6 +43,7 @@ type fakePR struct {
 	Number int
 	Head   string
 	State  string
+	Body   string
 }
 
 // fakeGH is a stateful stand-in for the GitHub REST API. It only ever talks to
@@ -47,9 +52,10 @@ type fakeGH struct {
 	t *testing.T
 
 	mu      sync.Mutex
-	refs    map[string]bool            // branch name (without refs/heads/) → exists
-	files   map[string]map[string]bool // branch → path → exists
-	commits map[string]int             // branch → number of PUT contents that succeeded
+	refs    map[string]bool              // branch name (without refs/heads/) → exists
+	files   map[string]map[string]bool   // branch → path → exists
+	blobs   map[string]map[string]string // branch → path → git blob sha of the stored bytes (E: as GitHub reports it)
+	commits map[string]int               // branch → number of PUT contents that succeeded
 	prs     []fakePR
 	calls   []string
 
@@ -72,6 +78,7 @@ func newFakeGH(t *testing.T) *fakeGH {
 		t:       t,
 		refs:    map[string]bool{},
 		files:   map[string]map[string]bool{},
+		blobs:   map[string]map[string]string{},
 		commits: map[string]int{},
 	}
 }
@@ -155,7 +162,7 @@ func (f *fakeGH) handle(w http.ResponseWriter, req *http.Request) {
 			writeJSON(w, 404, map[string]string{"message": "Not Found"})
 			return
 		}
-		writeJSON(w, 200, map[string]string{"sha": "BLOB"})
+		writeJSON(w, 200, map[string]string{"sha": f.blobs[ref][path]})
 
 	case req.Method == http.MethodPut && strings.HasPrefix(p, "contents/"):
 		path := strings.TrimPrefix(p, "contents/")
@@ -176,6 +183,11 @@ func (f *fakeGH) handle(w http.ResponseWriter, req *http.Request) {
 			f.files[br] = map[string]bool{}
 		}
 		f.files[br][path] = true
+		if f.blobs[br] == nil {
+			f.blobs[br] = map[string]string{}
+		}
+		raw, _ := base64.StdEncoding.DecodeString(fmt.Sprint(body["content"]))
+		f.blobs[br][path] = gitBlobSHA(raw)
 		f.commits[br]++
 		writeJSON(w, 201, map[string]any{"content": map[string]string{"path": path}})
 
@@ -187,7 +199,7 @@ func (f *fakeGH) handle(w http.ResponseWriter, req *http.Request) {
 		for _, pr := range f.prs {
 			if (head == "" || pr.Head == head) && (state == "" || state == "all" || pr.State == state) {
 				out = append(out, map[string]any{"number": pr.Number, "state": pr.State,
-					"html_url": prURL(pr.Number), "head": map[string]string{"ref": pr.Head}})
+					"html_url": prURL(pr.Number), "head": map[string]string{"ref": pr.Head}, "body": pr.Body})
 			}
 		}
 		writeJSON(w, 200, out)
@@ -200,7 +212,8 @@ func (f *fakeGH) handle(w http.ResponseWriter, req *http.Request) {
 				return
 			}
 		}
-		pr := fakePR{Number: 100 + len(f.prs), Head: head, State: "open"}
+		prBody, _ := body["body"].(string)
+		pr := fakePR{Number: 100 + len(f.prs), Head: head, State: "open", Body: prBody}
 		f.prs = append(f.prs, pr)
 		if f.dropPRResponses > 0 {
 			f.dropPRResponses--
@@ -222,6 +235,16 @@ func (f *fakeGH) handle(w http.ResponseWriter, req *http.Request) {
 		}
 		writeJSON(w, 404, map[string]string{"message": "Not Found"})
 	}
+}
+
+// gitBlobSHA is git's object id for content — what GitHub's contents API
+// returns as "sha". (E: replaces the constant "BLOB" so a client can tell its
+// own bytes from someone else's, as it can against real GitHub.)
+func gitBlobSHA(b []byte) string {
+	h := sha1.New()
+	fmt.Fprintf(h, "blob %d\x00", len(b))
+	h.Write(b)
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func prURL(n int) string { return "https://github.com/o/wiki/pull/" + strconv.Itoa(n) }
