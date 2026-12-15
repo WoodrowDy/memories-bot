@@ -239,17 +239,29 @@ func (b *Brain) runPropose(ctx context.Context, input json.RawMessage, ask Ask) 
 	// 옵시디언 전용 문법은 세기만 하고 고치지 않는다. 본문에 손대는 순간 "원문 그대로"가
 	// 무너지고, 그 판단은 diff를 보는 사람 몫이다. PR 본문에 적어 두면 머지 직전에 보인다.
 	res, err := b.writer.Propose(ctx, wikiwrite.Proposal{
-		Slug:  in.Path,
-		Title: prTitle(in),
-		Body:  prBody(in, files, meta, vault.Check(body), dropped),
-		Files: files,
+		RequestID: ask.RequestID,
+		Slug:      in.Path,
+		Title:     prTitle(in),
+		Body:      prBody(in, files, meta, vault.Check(body), dropped),
+		Files:     files,
 	})
 	if err != nil {
 		return "", err
 	}
 
+	ok := "PR을 열었어요"
+	switch res.Outcome {
+	case wikiwrite.OutcomeDuplicate:
+		// 같은 요청이 다시 온 것이다. 새로 연 게 아니라고 말해야 그가 PR이 둘인 줄 모른다.
+		ok = "이 요청으로 이미 열어 둔 PR이 있어서 새로 열지 않았어요"
+		if res.State == "closed" {
+			ok = "이 요청으로 열었던 PR이 이미 닫혀 있어서 다시 열지 않았어요"
+		}
+	case wikiwrite.OutcomePlanned:
+		ok = "모의 실행이라 PR을 열지 않았어요 (계획만 만들었어요)"
+	}
 	return encode(proposeOut{
-		OK: "PR을 열었어요", PRURL: res.PRURL, Number: res.Number,
+		OK: ok, PRURL: res.PRURL, Number: res.Number,
 		Branch: res.Branch, Mode: in.Mode, Files: res.Files,
 		Reminder: "머지는 사람이 합니다. 슬랙 답변에 이 pr_url을 그대로 넣으세요.",
 	})

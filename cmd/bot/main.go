@@ -145,11 +145,32 @@ func (a *app) gateway(ctx context.Context, req events.APIGatewayV2HTTPRequest) (
 		return ack(http.StatusOK, "")
 	}
 
+	job := newJob(ev)
+
+	if a.queueOn {
+		if payload, err := job.Encode(); err != nil {
+			log.Printf("gateway: encode job: %v", err)
+		} else if err := a.queue.Send(ctx, payload); err != nil {
+			log.Printf("gateway: enqueue failed (%v) — answering inline", err)
+		} else {
+			return ack(http.StatusOK, "")
+		}
+	}
+
+	// No queue, or the queue refused: answer here. Slower, but never silent.
+	a.reply(ctx, job)
+	return ack(http.StatusOK, "")
+}
+
+// newJob turns a parsed mention into the queue envelope. EventID rides along
+// so the worker can hand it to the writer as the request's identity.
+func newJob(ev slackevents.AppMention) jobs.Job {
 	threadTS := ev.ThreadTS
 	if threadTS == "" {
 		threadTS = ev.TS
 	}
 	job := jobs.Job{
+		EventID:  ev.EventID,
 		Channel:  ev.Channel,
 		ThreadTS: threadTS,
 		TS:       ev.TS,
@@ -165,20 +186,13 @@ func (a *app) gateway(ctx context.Context, req events.APIGatewayV2HTTPRequest) (
 		}
 		job.File, job.Ignored = jobs.Pick(cand)
 	}
+	return job
+}
 
-	if a.queueOn {
-		if payload, err := job.Encode(); err != nil {
-			log.Printf("gateway: encode job: %v", err)
-		} else if err := a.queue.Send(ctx, payload); err != nil {
-			log.Printf("gateway: enqueue failed (%v) — answering inline", err)
-		} else {
-			return ack(http.StatusOK, "")
-		}
-	}
-
-	// No queue, or the queue refused: answer here. Slower, but never silent.
-	a.reply(ctx, job)
-	return ack(http.StatusOK, "")
+// askFor is the brain's view of a job. RequestID is the event ID the gateway
+// put on the queue; the writer builds its key from it.
+func askFor(job jobs.Job) brain.Ask {
+	return brain.Ask{Text: job.Text, RequestID: job.EventID}
 }
 
 // ---- worker: queue → Slack ----
@@ -249,7 +263,7 @@ func (a *app) reply(ctx context.Context, job jobs.Job) {
 
 	// 바이트는 여기서 받는다. 게이트웨이는 3초 안에 ack해야 해서 파일 하나 받아오는 데
 	// 그 시간을 쓸 수 없고, 워커는 300초를 쥐고 있다.
-	ask := brain.Ask{Text: job.Text}
+	ask := askFor(job)
 	if job.File != nil {
 		b, err := a.slack.Download(ctx, job.File.URL, jobs.MaxBytes)
 		if err != nil {

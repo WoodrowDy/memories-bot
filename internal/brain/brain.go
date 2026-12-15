@@ -128,6 +128,12 @@ type Answer struct {
 type Ask struct {
 	Text string
 	File *Attached
+
+	// RequestID is the Slack event_id this message arrived with. It is not
+	// shown to the model; runPropose hands it to the writer, where it becomes
+	// part of the write key, so a redelivered event finds the PR it already
+	// opened instead of opening another.
+	RequestID string
 }
 
 // Attached is the markdown file that came in with the message.

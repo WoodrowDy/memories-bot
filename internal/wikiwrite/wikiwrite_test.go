@@ -83,6 +83,9 @@ func (r *recorder) server() *httptest.Server {
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{}`))
 
+		case req.Method == http.MethodGet && p == "pulls":
+			_, _ = w.Write([]byte(`[]`)) // no PR on this branch yet
+
 		case req.Method == http.MethodPost && p == "pulls":
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"number":42,"html_url":"https://github.com/o/wiki/pull/42"}`))
@@ -187,7 +190,9 @@ func TestProposeNeverCallsTheMergeAPI(t *testing.T) {
 	}
 }
 
-func TestProposeWorksAroundATakenBranchName(t *testing.T) {
+// A taken branch name is this request's own earlier attempt: the name comes
+// from the write key. It is resumed, never worked around with a -2 suffix.
+func TestProposeResumesATakenBranchInsteadOfNumberingANewOne(t *testing.T) {
 	r := newRecorder(t)
 	r.refTaken["refs/heads/bot/note-topics-cs-grpc"] = true
 	c, done := newTestClient(t, r)
@@ -200,9 +205,13 @@ func TestProposeWorksAroundATakenBranchName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// An open proposal on the same note must not be clobbered.
-	if res.Branch != "bot/note-topics-cs-grpc-2" {
-		t.Errorf("branch = %q, want the -2 variant", res.Branch)
+	if res.Branch != "bot/note-topics-cs-grpc" {
+		t.Errorf("branch = %q, want the taken branch resumed", res.Branch)
+	}
+	for _, call := range r.calls {
+		if call == "POST git/refs" && len(r.refTaken) != 1 {
+			t.Errorf("a second branch was created: %v", r.refTaken)
+		}
 	}
 }
 
@@ -261,7 +270,7 @@ func TestPutFileRefusesABranchOutsideTheBotNamespace(t *testing.T) {
 	defer done()
 
 	for _, branch := range []string{"main", "master", "notbot/x", ""} {
-		err := c.putFile(context.Background(), branch, File{Path: "topics/cs/a.md", Content: "x"})
+		err := c.putFile(context.Background(), branch, File{Path: "topics/cs/a.md", Content: "x"}, "")
 		if err == nil {
 			t.Fatalf("putFile wrote to %q", branch)
 		}

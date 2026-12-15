@@ -4,6 +4,11 @@ import "encoding/json"
 
 // AppMention is the subset of a Slack app_mention event we act on.
 type AppMention struct {
+	// EventID is the Events API envelope's event_id. Slack keeps it across its
+	// own retries, so it names the request from intake to the write boundary
+	// (jobs.Job.EventID → brain.Ask.RequestID → wikiwrite.Proposal.RequestID).
+	EventID string
+
 	Channel  string
 	User     string
 	Text     string
@@ -31,6 +36,7 @@ type File struct {
 type outer struct {
 	Type      string          `json:"type"`
 	Challenge string          `json:"challenge"`
+	EventID   string          `json:"event_id"`
 	Event     json.RawMessage `json:"event"`
 }
 
@@ -80,6 +86,7 @@ func ParseAppMention(body string) (AppMention, bool) {
 		return AppMention{}, false
 	}
 	m := AppMention{
+		EventID:  o.EventID,
 		Channel:  ie.Channel,
 		User:     ie.User,
 		Text:     ie.Text,

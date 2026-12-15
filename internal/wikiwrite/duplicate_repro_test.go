@@ -3,9 +3,15 @@ package wikiwrite
 // 작업 B — 기존 PR 생성 중복 재현.
 //
 // 이 파일은 고치지 않고 재현만 한다. 아래 테스트 중 이름이 TestB_Repro_로 시작하는
-// 것들은 "있어야 할 동작"을 단언하므로 지금 코드에서는 실패한다. 실패한 채로 E에게
+// 것들은 "있어야 할 동작"을 단언하므로 B 시점 코드에서는 실패했다. 실패한 채로 E에게
 // 넘기고, 실패 상태로 기본 브랜치에 합치지 않는다 (B-task.md 완료 조건).
 // TestB_Current_로 시작하는 것들은 지금 동작을 그대로 고정하는 통과 테스트다.
+//
+// 작업 E에서 바꾼 것 (TestB_Repro_의 단언과 시나리오는 그대로):
+//   - 가짜 GitHub가 실제 GitHub처럼 PR 목록에 body를, 파일 조회에 실제 git blob sha를
+//     돌려준다. 같은 키에 다른 내용이 왔는지 판정하는 데 필요한 값이다.
+//   - 옛 동작(-2 브랜치)을 고정하던 TestB_Current_NameCollisionMakesNumberedBranch를
+//     새 요구사항의 TestB_Current_RepeatedDeliveriesNeverNumberABranch로 바꿨다.
 //
 // 재현 명령:
 //
@@ -294,11 +300,13 @@ const wantBranch = "bot/note-topics-cs-grpc"
 
 // ---- 현재 동작 고정 (통과) ----
 
-// TestB_Current_NameCollisionMakesNumberedBranch pins today's behavior: when
-// bot/note-<slug> is taken, createBranch silently makes bot/note-<slug>-2 and
-// opens a second PR on it. It does not ask whether the taken branch belongs to
-// the same request. This is the mechanism every duplicate below goes through.
-func TestB_Current_NameCollisionMakesNumberedBranch(t *testing.T) {
+// TestB_Current_RepeatedDeliveriesNeverNumberABranch replaces the test that
+// pinned the old -2 … -5 ladder (작업 E에서 G0 결정 4에 따라 정리). The
+// numbered branch was the mechanism behind every duplicate below; now the
+// branch name comes from the write key, so six deliveries of one request
+// leave one branch and one PR, and every delivery after the first answers
+// with that PR.
+func TestB_Current_RepeatedDeliveriesNeverNumberABranch(t *testing.T) {
 	f := newFakeGH(t)
 	c := f.client(t)
 	ctx := context.Background()
@@ -307,35 +315,22 @@ func TestB_Current_NameCollisionMakesNumberedBranch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := c.Propose(ctx, sameRequest())
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := f.logTally(t)
-
-	if first.Branch != wantBranch || second.Branch != wantBranch+"-2" {
-		t.Errorf("branches = %q, %q; want %q, %q", first.Branch, second.Branch, wantBranch, wantBranch+"-2")
-	}
-	if first.Number == second.Number {
-		t.Errorf("expected two different PRs today, got #%d twice", first.Number)
-	}
-	if len(got.Branches) != 2 || got.Commits != 4 || got.PRs != 2 {
-		t.Errorf("tally = %+v; today one request delivered twice leaves 2 branches / 4 commits / 2 PRs", got)
-	}
-
-	// The -2 … -5 ladder ends in an error on the sixth delivery.
-	for i := 3; i <= 5; i++ {
-		if _, err := c.Propose(ctx, sameRequest()); err != nil {
+	for i := 2; i <= 6; i++ {
+		res, err := c.Propose(ctx, sameRequest())
+		if err != nil {
 			t.Fatalf("delivery %d: %v", i, err)
 		}
+		if res.Number != first.Number || res.Branch != wantBranch || res.Outcome != OutcomeDuplicate {
+			t.Errorf("delivery %d = %+v; want duplicate of PR #%d on %s", i, res, first.Number, wantBranch)
+		}
 	}
-	if _, err := c.Propose(ctx, sameRequest()); err == nil {
-		t.Error("6th delivery: expected the 'branch name keeps colliding' error")
+	got := f.logTally(t)
+	if len(got.Branches) != 1 || got.Commits != 2 || got.PRs != 1 {
+		t.Errorf("tally = %+v; six deliveries of one request must leave 1 branch / 2 commits / 1 PR", got)
 	}
-	f.logTally(t)
 }
 
-// ---- 재현 (지금은 실패) ----
+// ---- 재현 (B 시점 실패, E에서 통과) ----
 
 // TestB_Repro_RedeliveredEventOpensOnePR — 같은 이벤트 재전달.
 //
